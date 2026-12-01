@@ -1,0 +1,25 @@
+global:
+  scrape_interval:     15s
+  evaluation_interval: 15s
+
+scrape_configs:
+
+  # ── VectorFlow Ingestion Service ───────────────────────────────────────────
+  - job_name: 'vectorflow-ingestion'
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      - targets: ['host.docker.internal:8080']
+    # Scrape every 5 s to get tight embedding-latency histograms
+    scrape_interval: 5s
+
+  # ── VectorFlow Retrieval Service ───────────────────────────────────────────
+  - job_name: 'vectorflow-retrieval'
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      - targets: ['host.docker.internal:8081']
+    scrape_interval: 5s
+
+  # ── Prometheus self-monitoring ─────────────────────────────────────────────
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']

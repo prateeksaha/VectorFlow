@@ -1,0 +1,95 @@
+spring:
+  application:
+    name: vectorflow-ingestion-service
+
+  # ── Java 21 Virtual Threads ──────────────────────────────────────────────
+  # Makes Tomcat and all Spring-managed executors use virtual threads.
+  threads:
+    virtual:
+      enabled: true
+
+  # ── Kafka ────────────────────────────────────────────────────────────────
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.vectorflow.*"
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    # Kafka Streams config — used by ReIndexingTopology
+    streams:
+      application-id: vectorflow-reindexing-streams
+      bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+      default-key-serde: org.apache.kafka.common.serialization.Serdes$StringSerde
+      default-value-serde: org.springframework.kafka.support.serializer.JsonSerde
+      properties:
+        # Start from the beginning to catch all existing events on re-index runs
+        auto.offset.reset: earliest
+
+  # ── Redis (idempotency) ──────────────────────────────────────────────────
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+  # ── Spring AI — Ollama Embeddings (local, free, no API key) ─────────────
+  ai:
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      embedding:
+        model: ${EMBEDDING_MODEL:nomic-embed-text}
+
+# ── VectorFlow application properties ────────────────────────────────────────
+vectorflow:
+  kafka:
+    topics:
+      document-ingest: vectorflow.document-ingest
+      dead-letter:     vectorflow.document-ingest.DLT
+      model-change:    vectorflow.model-change
+      re-embed:        vectorflow.re-embed
+
+  qdrant:
+    host:            ${QDRANT_HOST:localhost}
+    port:            ${QDRANT_PORT:6334}
+    use-tls:         ${QDRANT_TLS:false}
+    collection-name: ${QDRANT_COLLECTION:vectorflow-docs}
+    # Must match the embedding model output dimension.
+    # nomic-embed-text → 768, mxbai-embed-large → 1024, all-minilm → 384
+    vector-size:     ${QDRANT_VECTOR_SIZE:768}
+
+  chunking:
+    chunk-size-tokens: ${CHUNK_SIZE_TOKENS:512}
+    overlap-tokens:    ${OVERLAP_TOKENS:64}
+
+  idempotency:
+    ttl-hours: ${IDEMPOTENCY_TTL_HOURS:24}
+
+# ── Actuator / Metrics ────────────────────────────────────────────────────────
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus, metrics
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+  # Kafka consumer-lag metrics via Micrometer
+  health:
+    kafka:
+      enabled: true
+
+# ── Logging ───────────────────────────────────────────────────────────────────
+logging:
+  level:
+    com.vectorflow: DEBUG
+    org.springframework.kafka: INFO
+    io.qdrant: INFO

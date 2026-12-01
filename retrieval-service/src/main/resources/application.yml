@@ -1,0 +1,47 @@
+spring:
+  application:
+    name: vectorflow-retrieval-service
+
+  # ── Java 21 Virtual Threads ──────────────────────────────────────────────
+  threads:
+    virtual:
+      enabled: true
+
+  # ── Spring AI — Ollama Embeddings (local, free, no API key) ─────────────
+  # Must use the SAME model as ingestion-service so vectors are comparable
+  ai:
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      embedding:
+        model: ${EMBEDDING_MODEL:nomic-embed-text}
+
+server:
+  port: ${SERVER_PORT:8081}
+
+# ── VectorFlow application properties ────────────────────────────────────────
+vectorflow:
+  qdrant:
+    host:            ${QDRANT_HOST:localhost}
+    port:            ${QDRANT_PORT:6334}
+    use-tls:         ${QDRANT_TLS:false}
+    collection-name: ${QDRANT_COLLECTION:vectorflow-docs}
+
+# ── Actuator / Metrics ────────────────────────────────────────────────────────
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus, metrics
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+
+# ── Logging ───────────────────────────────────────────────────────────────────
+logging:
+  level:
+    com.vectorflow: DEBUG
+    io.qdrant: INFO

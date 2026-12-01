@@ -1,0 +1,105 @@
+{
+  "title": "VectorFlow — RAG Pipeline",
+  "uid": "vectorflow-rag",
+  "schemaVersion": 38,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Embedding Latency (p50 / p95 / p99) ms",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, rate(vectorflow_ingestion_embedding_latency_ms_bucket[1m]))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, rate(vectorflow_ingestion_embedding_latency_ms_bucket[1m]))",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, rate(vectorflow_ingestion_embedding_latency_ms_bucket[1m]))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Kafka Consumer Lag",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "expr": "vectorflow_ingestion_consumer_lag",
+          "legendFormat": "consumer lag"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Events Processed / min",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "expr": "rate(vectorflow_ingestion_events_total{outcome='success'}[1m]) * 60",
+          "legendFormat": "success/min"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "DLQ Events Total",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 8 },
+      "targets": [
+        {
+          "expr": "sum(vectorflow_ingestion_dlq_total)",
+          "legendFormat": "DLQ total"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Idempotency Skips / min",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "rate(vectorflow_ingestion_idempotency_skips_total[1m]) * 60",
+          "legendFormat": "skips/min"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Qdrant Upsert Latency (p95) ms",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, rate(vectorflow_ingestion_qdrant_upsert_latency_ms_bucket[1m]))",
+          "legendFormat": "upsert p95"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Retrieval Query Latency (p50 / p95) ms",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, rate(vectorflow_retrieval_query_latency_ms_bucket[1m]))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, rate(vectorflow_retrieval_query_latency_ms_bucket[1m]))",
+          "legendFormat": "p95"
+        }
+      ]
+    }
+  ]
+}
