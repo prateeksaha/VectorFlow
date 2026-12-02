@@ -7,13 +7,19 @@ spring:
     virtual:
       enabled: true
 
-  # ── Spring AI — Ollama Embeddings (local, free, no API key) ─────────────
-  # Must use the SAME model as ingestion-service so vectors are comparable
+  # ── Spring AI — Ollama (local, free, no API key) ────────────────────────
+  # Embedding model MUST match the ingestion-service model so vectors align.
+  # Chat model is used by the LangGraph GenerateAnswerNode for RAG synthesis.
+  # Pull models with: ollama pull nomic-embed-text && ollama pull llama3
   ai:
     ollama:
       base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
       embedding:
         model: ${EMBEDDING_MODEL:nomic-embed-text}
+      chat:
+        model: ${CHAT_MODEL:llama3}   # any Ollama-pulled model (mistral, phi3, etc.)
+        options:
+          temperature: 0.2            # low temperature = more factual, less creative
 
 server:
   port: ${SERVER_PORT:8081}
@@ -25,6 +31,15 @@ vectorflow:
     port:            ${QDRANT_PORT:6334}
     use-tls:         ${QDRANT_TLS:false}
     collection-name: ${QDRANT_COLLECTION:vectorflow-docs}
+
+  # ── LangGraph Agent settings ──────────────────────────────────────────────
+  langgraph:
+    # Minimum cosine score for GradeRelevanceNode to pass a chunk to the LLM.
+    # Chunks below this are filtered out; if none pass, the graph retries.
+    grade-threshold: ${LANGGRAPH_GRADE_THRESHOLD:0.75}
+    # Maximum number of retrieval retries before giving up and generating
+    # from whatever context is available (or returning the fallback message).
+    max-retries:     ${LANGGRAPH_MAX_RETRIES:2}
 
 # ── Actuator / Metrics ────────────────────────────────────────────────────────
 management:
