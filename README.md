@@ -278,6 +278,247 @@ Example response:
 
 ---
 
+## Inspecting the Vector Store (Qdrant)
+
+After ingesting documents you can query Qdrant's REST API directly at **http://localhost:6333**
+to see exactly what is stored — collection config, payloads, and raw vectors.
+
+### 1. Check the collection health
+
+```bash
+curl -s http://localhost:6333/collections/vectorflow-docs | jq
+```
+
+<details>
+<summary>Sample output</summary>
+
+```json
+{
+  "result": {
+    "status": "green",
+    "optimizer_status": "ok",
+    "points_count": 1,
+    "segments_count": 8,
+    "config": {
+      "params": {
+        "vectors": {
+          "size": 768,
+          "distance": "Cosine"
+        }
+      }
+    }
+  },
+  "status": "ok"
+}
+```
+</details>
+
+| Field | Meaning |
+|---|---|
+| `status: green` | Collection is healthy |
+| `points_count` | Total number of vector points stored |
+| `size: 768` | Vector dimensions — matches `nomic-embed-text` output |
+| `distance: Cosine` | Similarity metric used for ANN search |
+
+---
+
+### 2. List all stored points (payload only, no vector)
+
+```bash
+curl -s -X POST http://localhost:6333/collections/vectorflow-docs/points/scroll \
+  -H "Content-Type: application/json" \
+  -d '{
+    "limit": 10,
+    "with_payload": true,
+    "with_vector": false
+  }' | jq
+```
+
+<details>
+<summary>Sample output</summary>
+
+```json
+{
+  "result": {
+    "points": [
+      {
+        "id": "a1b2c3d4-0001-0001-0001-000000000001",
+        "payload": {
+          "chunkIndex": 0,
+          "chunkText": "VectorFlow is an event-driven RAG pipeline built with Spring AI, Kafka and Qdrant...",
+          "documentId": "doc-001",
+          "modelId": "nomic-embed-text",
+          "title": "VectorFlow Overview"
+        },
+        "vector": null
+      }
+    ],
+    "next_page_offset": null
+  },
+  "status": "ok"
+}
+```
+</details>
+
+> `"vector": null` is expected here — `"with_vector": false` suppresses it for readability.
+
+Each point payload is built by `QdrantVectorService.toPointStruct()`:
+
+| Payload Field | Source | Example |
+|---|---|---|
+| `documentId` | `ChunkEmbeddingResult.documentId()` | `"doc-001"` |
+| `chunkIndex` | `ChunkEmbeddingResult.chunkIndex()` | `0`, `1`, `2` … |
+| `chunkText` | `ChunkEmbeddingResult.chunkText()` | First 512 tokens of your content |
+| `modelId` | `ChunkEmbeddingResult.modelId()` | `"nomic-embed-text"` |
+| custom fields | `metadata` map on the event | `"author"`, `"category"`, etc. |
+
+---
+
+### 3. View points with the full vector
+
+```bash
+curl -s -X POST http://localhost:6333/collections/vectorflow-docs/points/scroll \
+  -H "Content-Type: application/json" \
+  -d '{
+    "limit": 10,
+    "with_payload": true,
+    "with_vector": true
+  }' | jq '{
+    points: [.result.points[] | {
+      id:                  .id,
+      payload:             .payload,
+      vector_dimensions:   (.vector | length),
+      vector_first_5:      (.vector[:5]),
+      vector_last_5:       (.vector[-5:])
+    }]
+  }'
+```
+
+<details>
+<summary>Sample output</summary>
+
+```json
+{
+  "points": [
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000001",
+      "payload": {
+        "chunkIndex": 0,
+        "chunkText": "VectorFlow is an event-driven RAG pipeline...",
+        "documentId": "doc-001",
+        "modelId": "nomic-embed-text",
+        "title": "VectorFlow Overview"
+      },
+      "vector_dimensions": 768,
+      "vector_first_5": [0.045318056, 0.049486864, -0.18633312, -0.03443955, 0.051230054],
+      "vector_last_5":  [-0.003865485, -0.014486378, -0.03786003, -0.060243968, -0.004387811]
+    }
+  ]
+}
+```
+</details>
+
+**What those float numbers mean:**
+
+```
+Text: "VectorFlow is an event-driven RAG pipeline..."
+         ↓  nomic-embed-text (Ollama)
+Vector: [0.045, 0.049, -0.186, -0.034, 0.051, ... 763 more floats]
+```
+
+- Each float is a **dimension** in a 768-dimensional semantic space
+- The **direction** of the vector (not magnitude) encodes the **meaning** of the text
+- Two semantically similar texts produce vectors with **high cosine similarity** (close to `1.0`)
+- Qdrant uses these for **ANN (Approximate Nearest Neighbour)** search via the HNSW index
+
+To dump the complete raw 768-float vector for a single point:
+
+```bash
+curl -s -X POST http://localhost:6333/collections/vectorflow-docs/points/scroll \
+  -H "Content-Type: application/json" \
+  -d '{"limit": 1, "with_payload": false, "with_vector": true}' \
+  | jq '.result.points[0].vector'
+```
+
+---
+
+### 4. Filter points by documentId
+
+```bash
+curl -s -X POST http://localhost:6333/collections/vectorflow-docs/points/scroll \
+  -H "Content-Type: application/json" \
+  -d '{
+    "filter": {
+      "must": [{ "key": "documentId", "match": { "value": "doc-001" } }]
+    },
+    "with_payload": true,
+    "with_vector": false,
+    "limit": 20
+  }' | jq
+```
+
+> This is exactly the filter used internally by `QdrantVectorService.deleteByDocumentId()`.
+
+---
+
+### 5. Live semantic similarity search
+
+Embed a natural language query with Ollama, then ask Qdrant for the nearest neighbours:
+
+```bash
+# Step 1 — get the query vector from Ollama
+QUERY_VECTOR=$(curl -s http://localhost:11434/api/embeddings \
+  -H "Content-Type: application/json" \
+  -d '{"model":"nomic-embed-text","prompt":"what is VectorFlow?"}' \
+  | jq '.embedding')
+
+# Step 2 — search Qdrant with that vector
+curl -s -X POST http://localhost:6333/collections/vectorflow-docs/points/search \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"vector\": $QUERY_VECTOR,
+    \"limit\": 5,
+    \"with_payload\": true,
+    \"with_vector\": false
+  }" | jq '[.result[] | {score: .score, text: .payload.chunkText}]'
+```
+
+<details>
+<summary>Sample output</summary>
+
+```json
+[
+  {
+    "score": 0.91,
+    "text": "VectorFlow is an event-driven RAG pipeline built with Spring AI, Kafka and Qdrant..."
+  }
+]
+```
+</details>
+
+The `score` is the **cosine similarity** between your query vector and the stored chunk vector:
+
+| Score range | Meaning |
+|---|---|
+| `0.90 – 1.00` | Near-perfect semantic match |
+| `0.75 – 0.90` | Strong match |
+| `0.60 – 0.75` | Related but loose match |
+| `< 0.60` | Likely unrelated |
+
+> This is exactly what the **retrieval service** does on `POST /api/v1/search` — it embeds your query, calls Qdrant ANN search, and returns the top-K results above a configurable `scoreThreshold`.
+
+---
+
+### 6. Qdrant Web UI (no curl needed)
+
+Browse collections and points visually at:
+
+```
+http://localhost:6333/dashboard
+```
+
+---
+
 ## Stopping & Restarting
 
 ### Stop everything
