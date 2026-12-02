@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.vectorflow</groupId>
+        <artifactId>vectorflow-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>vectorstore-demo</artifactId>
+    <name>VectorFlow :: VectorStore Demo</name>
+    <description>
+        Side-by-side comparison of two approaches to talking to Qdrant:
+          1. Raw gRPC client  — what ingestion-service and retrieval-service use.
+             You build every PointStruct, SearchPoints, and type conversion by hand.
+          2. Spring AI VectorStore — the high-level abstraction.
+             You call vectorStore.add(documents) / vectorStore.similaritySearch(request).
+             Spring AI handles embedding, type conversion, and gRPC internally.
+
+        Both approaches hit the same Qdrant instance and the same collection,
+        so the /demo/compare endpoint can prove they return identical results.
+
+        This module exists purely for LEARNING — it is not a production service.
+        The existing ingestion-service and retrieval-service are untouched.
+    </description>
+
+    <dependencies>
+
+        <!-- ── Internal ─────────────────────────────────────────────────── -->
+        <!--
+            We reuse SearchResult from common so the comparison response
+            uses the same DTO shape as the rest of the project.
+        -->
+        <dependency>
+            <groupId>com.vectorflow</groupId>
+            <artifactId>common</artifactId>
+        </dependency>
+
+        <!-- ── Spring Boot ──────────────────────────────────────────────── -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <!-- ── Spring AI — Ollama embeddings ────────────────────────────── -->
+        <!--
+            Same embedding model as ingestion-service (nomic-embed-text).
+            Spring AI VectorStore calls this internally when you call .add()
+            or .similaritySearch() — you never touch the embedding yourself.
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-ollama-spring-boot-starter</artifactId>
+        </dependency>
+
+        <!--
+            ════════════════════════════════════════════════════════════════
+            THE KEY DEPENDENCY — Spring AI VectorStore for Qdrant
+            ════════════════════════════════════════════════════════════════
+
+            This single starter gives you:
+              - QdrantVectorStore bean (auto-configured)
+              - VectorStore interface implementation
+              - Automatic embedding on .add() and .similaritySearch()
+              - No manual PointStruct, no manual gRPC, no type conversions
+
+            Compare to what ingestion-service uses:
+              <artifactId>client</artifactId>  (io.qdrant raw gRPC client)
+            That requires you to write everything manually.
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-qdrant-store-spring-boot-starter</artifactId>
+        </dependency>
+
+        <!-- ── Raw Qdrant gRPC client ───────────────────────────────────── -->
+        <!--
+            Also included so the RawGrpcSearchService can do the same search
+            the "old way" for direct comparison. This is exactly what
+            retrieval-service uses — same code, different entry point.
+        -->
+        <dependency>
+            <groupId>io.qdrant</groupId>
+            <artifactId>client</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.google.guava</groupId>
+            <artifactId>guava</artifactId>
+            <version>33.4.8-jre</version>
+        </dependency>
+
+        <!-- ── Utilities ────────────────────────────────────────────────── -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- ── Test ─────────────────────────────────────────────────────── -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <excludes>
+                        <exclude>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                        </exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

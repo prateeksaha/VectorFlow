@@ -1,0 +1,51 @@
+spring:
+  application:
+    name: vectorflow-vectorstore-demo
+
+  threads:
+    virtual:
+      enabled: true
+
+  # ── Spring AI — Ollama ────────────────────────────────────────────────────
+  # Must use the SAME embedding model as ingestion-service and retrieval-service
+  # so the vectors stored by ingestion are comparable to queries from this demo.
+  ai:
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      embedding:
+        model: ${EMBEDDING_MODEL:nomic-embed-text}
+
+    # ── Spring AI VectorStore — Qdrant autoconfiguration ─────────────────────
+    #
+    # This is ALL the configuration Spring AI VectorStore needs to connect
+    # to Qdrant and start working. Compare this to the manual setup in
+    # ingestion-service's QdrantConfig.java — it is much simpler.
+    #
+    # Spring AI reads these properties and auto-creates a QdrantVectorStore bean.
+    # You never write a single line of Qdrant client setup code.
+    vectorstore:
+      qdrant:
+        host:            ${QDRANT_HOST:localhost}
+        port:            ${QDRANT_PORT:6334}
+        use-tls:         ${QDRANT_TLS:false}
+        # IMPORTANT: must match the collection name used by ingestion-service
+        # so both the raw client and VectorStore query the same data.
+        collection-name: ${QDRANT_COLLECTION:vectorflow-docs}
+
+server:
+  # Runs on 8082 — ingestion is 8080, retrieval is 8081, this demo is 8082
+  port: ${SERVER_PORT:8082}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    com.vectorflow: DEBUG
+    org.springframework.ai: DEBUG   # shows what VectorStore does internally

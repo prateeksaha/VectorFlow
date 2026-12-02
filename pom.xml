@@ -15,6 +15,7 @@
         <module>common</module>
         <module>ingestion-service</module>
         <module>retrieval-service</module>
+        <module>vectorstore-demo</module>
     </modules>
 
     <properties>
