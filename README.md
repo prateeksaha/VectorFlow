@@ -1,7 +1,25 @@
 # VectorFlow 🚀
 
-> **Event-driven RAG ingestion pipeline** — Spring AI + Kafka + Qdrant  
+> **Event-driven RAG ingestion + Self-RAG agentic retrieval** — Spring AI + Kafka + Qdrant + LangGraph  
 > *Production-grade. Not a notebook.*
+
+---
+
+## What is VectorFlow?
+
+VectorFlow is a two-service system built for learning and production use:
+
+| Service | Port | What it does |
+|---|---|---|
+| **Ingestion Service** | `:8080` | Consumes Kafka events → chunks text → embeds with Ollama → upserts into Qdrant |
+| **Retrieval Service** | `:8081` | Two modes: plain vector search **and** a full LangGraph Self-RAG agentic pipeline |
+
+The retrieval service ships with **two independent query modes**:
+
+| Endpoint | Mode | What it returns |
+|---|---|---|
+| `POST /api/v1/search` | Plain vector search | Raw ranked chunks from Qdrant |
+| `POST /api/v1/rag/ask` | LangGraph Self-RAG agent | LLM-synthesised answer + full execution trace |
 
 ---
 
@@ -47,15 +65,152 @@
                              │  └─────────────────┘  │
                              └───────────────────────┘
 
-                             ┌───────────────────────┐
-                             │   Retrieval Service   │  Spring Boot 3.3
-  REST Client  ◀────────────│   (Java 21 vThreads)  │  Port :8081
-                             │                       │
-                             │  POST /api/v1/search  │
-                             │  GET  /api/v1/search  │
-                             └───────────────────────┘
+                             ┌───────────────────────────────────────────────────┐
+                             │             Retrieval Service                      │  Spring Boot 3.3
+  REST Client  ◀────────────│         (Java 21 vThreads)                        │  Port :8081
+                             │                                                   │
+                             │  ── Mode 1: Plain Vector Search ───────────────── │
+                             │  POST /api/v1/search                              │
+                             │  GET  /api/v1/search?q=...                        │
+                             │  embed query → Qdrant ANN → ranked chunks         │
+                             │                                                   │
+                             │  ── Mode 2: Self-RAG LangGraph Agent ───────────── │
+                             │  POST /api/v1/rag/ask                             │
+                             │  GET  /api/v1/rag/ask?q=...                       │
+                             │                                                   │
+                             │  ┌─────────────────────────────────────────────┐  │
+                             │  │            SELF-RAG RETRY LOOP              │  │
+                             │  │                                             │  │
+                             │  │  [RagNode]        embed + Qdrant ANN        │  │◀── Ollama
+                             │  │       │                                     │  │    nomic-embed-text
+                             │  │  [GradeNode]      LLM: chunk relevant?      │  │◀── Ollama llama3
+                             │  │       │                                     │  │
+                             │  │       ├─(no docs)──────────────▶ END        │  │
+                             │  │       │           EDGE 1                    │  │
+                             │  │  [GenerateNode]   LLM: write answer         │  │◀── Ollama llama3
+                             │  │       │                                     │  │
+                             │  │  [ReflectNode]    LLM: is answer good?      │  │◀── Ollama llama3
+                             │  │       │                                     │  │
+                             │  │       ├─(good)─────────────────▶ END        │  │
+                             │  │       │           EDGE 2                    │  │
+                             │  │  [QueryRewriteNode] LLM: rewrite query      │  │◀── Ollama llama3
+                             │  │       │           smarter                   │  │
+                             │  │       └── retryCount++ ──────────────────── ┘  │
+                             │  │           (loops back to RagNode)              │
+                             │  └─────────────────────────────────────────────┘  │
+                             └───────────────────────────────────────────────────┘
 
   Observability: Prometheus :9090 → Grafana :3000
+```
+
+---
+
+## LangGraph Self-RAG Pipeline
+
+The retrieval service implements a **Self-RAG (Corrective RAG)** pattern modelled on LangGraph concepts — entirely in Java with no Python dependency.
+
+### What is LangGraph?
+
+LangGraph is a framework for building **stateful, multi-step AI pipelines** with cycles (loops). Instead of calling an LLM once and returning the result, the agent can:
+- Judge the quality of its own answer
+- Decide to retry with a smarter query
+- Loop back through retrieval until the answer is good enough
+
+### The 5 Nodes
+
+| Node | Class | What it does |
+|---|---|---|
+| **RagNode** | `nodes/RagNode.java` | Embeds query → ANN search in Qdrant → `retrievedChunks` |
+| **GradeNode** | `nodes/GradeNode.java` | LLM asks "yes/no: is this chunk relevant?" for each chunk → `relevantChunks` |
+| **GenerateNode** | `nodes/GenerateNode.java` | LLM synthesises grounded answer from relevant chunks → `answer` |
+| **ReflectNode** | `nodes/ReflectNode.java` | LLM judges its own answer: "good" or "retry" → `reflectDecision` |
+| **QueryRewriteNode** | `nodes/QueryRewriteNode.java` | LLM rewrites query with better keywords for the next loop → `rewrittenQuery` |
+
+### The 2 Conditional Edges
+
+```
+After GradeNode:
+  gradeDecision = "generate"         → proceed to GenerateNode
+  gradeDecision = "no_relevant_docs" → EXIT with fallback message
+
+After ReflectNode:
+  reflectDecision = "good"  → EXIT with answer (success)
+  reflectDecision = "retry" → go to QueryRewriteNode → loop back
+```
+
+### The Retry Loop (Cycle)
+
+```
+[START]
+   │
+   ▼
+┌──────────────────────────────────────────────────────────────┐
+│                     SELF-RAG RETRY LOOP                      │
+│                                                              │
+│  [RagNode]           Node 1: embed + retrieve from Qdrant    │
+│      │               uses activeQuery() — picks up           │
+│      │               rewrittenQuery automatically on retry   │
+│      ▼                                                       │
+│  [GradeNode]         Node 2: LLM grades each chunk (yes/no)  │
+│      │                                                       │
+│      ├─(no_relevant_docs)──────────────────────▶ END (fallback)
+│      │                       CONDITIONAL EDGE 1              │
+│      ▼ (generate)                                            │
+│  [GenerateNode]      Node 3: LLM writes answer from chunks   │
+│      │                                                       │
+│      ▼                                                       │
+│  [ReflectNode]       Node 4: LLM judges its own answer       │
+│      │                                                       │
+│      ├─(good)──────────────────────────────────▶ END (success)
+│      │                       CONDITIONAL EDGE 2              │
+│      ▼ (retry, if retryCount < maxRetries)                   │
+│  [QueryRewriteNode]  Node 5: LLM rewrites query smarter      │
+│      │                                                       │
+│      └── retryCount++ ───────────────────────────────────────┘
+│                       (loops back to RagNode)
+│
+└─── if retryCount >= maxRetries → END (best answer so far)
+```
+
+### GraphState — The Shared Notebook
+
+Every node reads from and writes to `GraphState` (an immutable Java record).
+Each node returns a new copy with only its own fields updated — mirroring Python
+LangGraph's `TypedDict` reducer pattern.
+
+| Field | Written by | Read by |
+|---|---|---|
+| `query` | caller | RagNode, ReflectNode, QueryRewriteNode |
+| `retrievedChunks` | RagNode | GradeNode |
+| `relevantChunks` | GradeNode | GenerateNode |
+| `gradeDecision` | GradeNode | Pipeline (Conditional Edge 1) |
+| `answer` | GenerateNode | ReflectNode, caller |
+| `reflectDecision` | ReflectNode | Pipeline (Conditional Edge 2) |
+| `rewrittenQuery` | QueryRewriteNode | RagNode (next loop iteration) |
+| `retryCount` | Pipeline loop | Pipeline (loop guard) |
+| `maxRetries` | caller (default: 2) | Pipeline (loop guard) |
+
+### Python LangGraph Equivalent
+
+```python
+# What your Java code does, expressed in Python LangGraph:
+
+graph = StateGraph(GraphState)
+graph.add_node("retrieve",  rag_node)
+graph.add_node("grade",     grade_node)
+graph.add_node("generate",  generate_node)
+graph.add_node("reflect",   reflect_node)
+graph.add_node("rewrite",   query_rewrite_node)
+
+graph.set_entry_point("retrieve")
+graph.add_edge("retrieve", "grade")
+graph.add_conditional_edges("grade",   route_after_grade,   {"generate": "generate", "no_relevant_docs": END})
+graph.add_edge("generate", "reflect")
+graph.add_conditional_edges("reflect", route_after_reflect, {"good": END, "retry": "rewrite"})
+graph.add_edge("rewrite", "retrieve")   # ← the cycle / loop-back
+
+app = graph.compile()
+result = app.invoke({"query": "What is the refund policy?"})
 ```
 
 ---
@@ -100,18 +255,30 @@ vectorflow-parent/
 │       └── metrics/
 │           └── IngestionMetrics.java            # Micrometer counters + histograms
 │
-├── retrieval-service/               # REST API for semantic search
+├── retrieval-service/               # REST API — plain search + Self-RAG agent
 │   └── src/main/java/com/vectorflow/retrieval/
 │       ├── RetrievalApplication.java
 │       ├── config/
-│       │   └── QdrantRetrievalConfig.java
+│       │   └── QdrantRetrievalConfig.java       # Qdrant gRPC client + collection name bean
 │       ├── controller/
-│       │   ├── RetrievalController.java         # POST + GET /api/v1/search
+│       │   ├── RetrievalController.java         # POST + GET /api/v1/search  (plain search)
+│       │   ├── RagController.java               # POST + GET /api/v1/rag/ask (Self-RAG agent)
 │       │   └── GlobalExceptionHandler.java      # RFC-7807 Problem Detail
 │       ├── dto/
-│       │   └── SearchResponse.java
-│       └── service/
-│           └── RetrievalService.java            # embed query → Qdrant ANN → results
+│       │   ├── SearchResponse.java              # Plain search response envelope
+│       │   └── RagResponse.java                 # Self-RAG response with full execution trace
+│       ├── service/
+│       │   └── RetrievalService.java            # embed query → Qdrant ANN → results
+│       └── langgraph/                           # ── LangGraph Self-RAG pipeline ──
+│           ├── GraphNode.java                   # Functional interface all nodes implement
+│           ├── GraphState.java                  # Immutable shared state (the "notebook")
+│           ├── LangGraphRagPipeline.java        # Compiled graph: nodes + edges + retry loop
+│           └── nodes/
+│               ├── RagNode.java                 # Node 1: embed query + Qdrant ANN search
+│               ├── GradeNode.java               # Node 2: LLM relevance grader (yes/no per chunk)
+│               ├── GenerateNode.java            # Node 3: LLM answer synthesis from chunks
+│               ├── ReflectNode.java             # Node 4: LLM self-judges answer quality
+│               └── QueryRewriteNode.java        # Node 5: LLM rewrites query for retry
 │
 ├── monitoring/
 │   ├── prometheus.yml               # Scrape config for both services
@@ -155,14 +322,33 @@ brew install ollama
 # Start Ollama server
 ollama serve &
 
-# Pull the embedding model (~274 MB, downloaded once and cached)
+# Pull the embedding model (~274 MB) — used by both ingestion and retrieval
+# for converting text into vectors. MUST be the same model in both services.
 ollama pull nomic-embed-text
 
-# Verify it works
+# Pull the chat model (~4.7 GB) — used by the LangGraph Self-RAG pipeline
+# for GradeNode, GenerateNode, ReflectNode and QueryRewriteNode.
+# Any Ollama chat model works — swap via CHAT_MODEL env var.
+ollama pull llama3
+
+# Verify embedding model works
 curl http://localhost:11434/api/embeddings \
   -d '{"model":"nomic-embed-text","prompt":"hello world"}'
 # Should return a JSON array of 768 floats
+
+# Verify chat model works
+curl http://localhost:11434/api/chat \
+  -d '{"model":"llama3","messages":[{"role":"user","content":"say hi"}],"stream":false}'
+# Should return a JSON response with a message
 ```
+
+> 💡 **Smaller chat models** if you have limited RAM:
+> ```bash
+> ollama pull phi3        # ~2.3 GB — fast, good quality
+> ollama pull mistral     # ~4.1 GB — excellent quality
+> ollama pull tinyllama   # ~600 MB — smallest, lower quality
+> ```
+> Then set `CHAT_MODEL=phi3` (or whichever you chose) before starting the retrieval service.
 
 ### 2. Start infrastructure
 
@@ -246,7 +432,7 @@ docker exec -it vectorflow-kafka kafka-console-producer \
   --property "key.separator=:"
 ```
 
-### 7. Search
+### 7. Search (plain vector search)
 
 ```bash
 # POST — full control
@@ -275,6 +461,94 @@ Example response:
   "searchedAt": "2024-01-01T12:00:00Z"
 }
 ```
+
+---
+
+### 8. Ask the Self-RAG Agent (LangGraph pipeline)
+
+This endpoint runs the full 5-node Self-RAG graph — not just retrieval, but
+grading → generation → reflection → optional retry with rewritten query.
+
+```bash
+# POST — full control
+curl -X POST http://localhost:8081/api/v1/rag/ask \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "What is the refund policy?",
+    "topK": 5,
+    "scoreThreshold": 0.70
+  }'
+
+# GET — quick test (uses defaults: topK=5, threshold=0.70)
+curl "http://localhost:8081/api/v1/rag/ask?q=What+is+the+refund+policy"
+
+# GET — with custom params
+curl "http://localhost:8081/api/v1/rag/ask?q=refund+policy&topK=3&threshold=0.65"
+```
+
+**Example response — answered on first attempt (no retry):**
+```json
+{
+  "query": "What is the refund policy?",
+
+  "answer": "Based on the provided context [Doc: doc-001, Chunk: 0], refunds are
+             accepted within 30 days of purchase. Items must be unused and in their
+             original packaging. Contact support@company.com to initiate a return.",
+
+  "retrievedCount": 5,
+  "relevantCount": 3,
+
+  "gradeDecision":   "generate",
+  "reflectDecision": "good",
+  "retryCount":      0,
+  "rewrittenQuery":  null,
+
+  "relevantChunks": [
+    {
+      "documentId": "doc-001",
+      "chunkIndex": 0,
+      "chunkText": "Refunds are accepted within 30 days of purchase...",
+      "score": 0.91,
+      "metadata": { "title": "Return Policy", "modelId": "nomic-embed-text" }
+    }
+  ],
+  "answeredAt": "2024-01-01T12:00:00Z"
+}
+```
+
+**Example response — answered after 1 retry:**
+```json
+{
+  "query": "What is the refund policy?",
+
+  "answer": "According to context [Doc: doc-001], the return and cancellation
+             policy allows merchandise returns within 30 days...",
+
+  "retrievedCount": 5,
+  "relevantCount": 2,
+
+  "gradeDecision":   "generate",
+  "reflectDecision": "good",
+  "retryCount":      1,
+  "rewrittenQuery":  "merchandise return cancellation terms and conditions policy",
+
+  "relevantChunks": [ ... ],
+  "answeredAt": "2024-01-01T12:00:01Z"
+}
+```
+
+**What each response field tells you:**
+
+| Field | Meaning |
+|---|---|
+| `answer` | The LLM-synthesised answer (or fallback message if nothing was found) |
+| `retrievedCount` | Total chunks fetched from Qdrant by RagNode |
+| `relevantCount` | Chunks that survived GradeNode's LLM relevance filter |
+| `gradeDecision` | `"generate"` = had relevant chunks; `"no_relevant_docs"` = found nothing |
+| `reflectDecision` | `"good"` = answer accepted; `"retry"` = last loop triggered a retry |
+| `retryCount` | `0` = answered first try; `1` or `2` = retried that many times |
+| `rewrittenQuery` | The smarter query used in the last retry (`null` if no retry happened) |
+| `relevantChunks` | The actual chunks used as context for the LLM generation step |
 
 ---
 
@@ -605,7 +879,14 @@ java -jar retrieval-service/target/retrieval-service-1.0.0-SNAPSHOT.jar &
 
 ---
 
-## Embedding Models (Ollama)
+## Ollama Models
+
+VectorFlow uses two categories of Ollama model:
+
+### Embedding Models
+
+Used by **both services** to convert text → vectors. Must be **identical** in both
+ingestion and retrieval so stored vectors and query vectors are comparable.
 
 | Model | Pull command | Dimensions | Size | Quality |
 |---|---|---|---|---|
@@ -613,9 +894,32 @@ java -jar retrieval-service/target/retrieval-service-1.0.0-SNAPSHOT.jar &
 | `mxbai-embed-large` | `ollama pull mxbai-embed-large` | 1024 | 670 MB | ⭐⭐⭐⭐⭐ Best |
 | `all-minilm` | `ollama pull all-minilm` | 384 | 46 MB | ⭐⭐⭐ Tiny & fast |
 
-> ⚠️ If you change the model, update `QDRANT_VECTOR_SIZE` in `.env` to match the
-> new model's dimensions and run a **hard reset** (`docker compose down -v`) to
-> recreate the Qdrant collection with the correct size.
+> ⚠️ If you change the embedding model, update `QDRANT_VECTOR_SIZE` in `.env` to match
+> the new dimensions and run a **hard reset** (`docker compose down -v`) to recreate
+> the Qdrant collection with the correct size.
+
+Configure via: `EMBEDDING_MODEL=nomic-embed-text`
+
+---
+
+### Chat Models (LangGraph Self-RAG pipeline only)
+
+Used by the **retrieval service LangGraph nodes** for grading, generation,
+reflection and query rewriting. Does NOT affect ingestion.
+
+| Model | Pull command | Size | Quality | Notes |
+|---|---|---|---|---|
+| `llama3` ✅ default | `ollama pull llama3` | 4.7 GB | ⭐⭐⭐⭐⭐ Excellent | Best overall |
+| `mistral` | `ollama pull mistral` | 4.1 GB | ⭐⭐⭐⭐⭐ Excellent | Strong reasoning |
+| `phi3` | `ollama pull phi3` | 2.3 GB | ⭐⭐⭐⭐ Great | Fast, low RAM |
+| `tinyllama` | `ollama pull tinyllama` | 600 MB | ⭐⭐ Basic | Minimal RAM |
+
+Configure via: `CHAT_MODEL=llama3`
+
+> 💡 **Which chat model should you use?**
+> - 16 GB RAM or more → `llama3` or `mistral`
+> - 8 GB RAM → `phi3`
+> - Under 8 GB RAM → `tinyllama` (quality will be noticeably lower)
 
 ---
 
