@@ -1,0 +1,23 @@
+{
+  "_comment": "Drop the 'vectorflow' block into your actual claude_desktop_config.json",
+  "mcpServers": {
+    "vectorflow": {
+      "command": "java",
+      "args": [
+        "--enable-preview",
+        "-jar",
+        "/path/to/vectorflow/mcp-server/target/mcp-server-1.0.0-SNAPSHOT.jar"
+      ],
+      "env": {
+        "OLLAMA_BASE_URL":       "http://localhost:11434",
+        "EMBEDDING_MODEL":       "nomic-embed-text",
+        "KAFKA_BOOTSTRAP_SERVERS": "localhost:9092",
+        "QDRANT_HOST":           "localhost",
+        "QDRANT_PORT":           "6334",
+        "QDRANT_COLLECTION":     "vectorflow-docs",
+        "RETRIEVAL_SERVICE_URL": "http://localhost:8081",
+        "INGESTION_SERVICE_URL": "http://localhost:8080"
+      }
+    }
+  }
+}

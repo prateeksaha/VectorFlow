@@ -1,0 +1,61 @@
+spring:
+  application:
+    name: vectorflow-mcp-server
+
+  # ── MCP Server configuration ──────────────────────────────────────────────
+  ai:
+    mcp:
+      server:
+        # Phase 1: stdio — the MCP client (Claude Desktop, Cursor, etc.)
+        # launches this process and communicates over stdin/stdout.
+        # Switch to HTTP_SSE for Phase 2 (remote clients).
+        transport: STDIO
+        name: VectorFlow
+        version: "1.0.0"
+        instructions: |
+          VectorFlow is a semantic knowledge base backed by Qdrant vector search
+          and a Self-RAG LangGraph pipeline built with Spring AI.
+          Use search_documents for fast nearest-neighbour retrieval.
+          Use ask_knowledge_base for a full RAG answer with grading and reflection.
+          Use ingest_document / delete_document to manage the knowledge base.
+          Use get_ingestion_status to check whether a document has been indexed.
+
+    # ── Ollama (same embedding model used by ingestion-service and retrieval-service)
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      embedding:
+        model: ${EMBEDDING_MODEL:nomic-embed-text}
+
+  # ── Kafka ─────────────────────────────────────────────────────────────────
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 3
+
+# ── VectorFlow service URLs (MCP server calls these over HTTP) ────────────
+vectorflow:
+  retrieval:
+    base-url: ${RETRIEVAL_SERVICE_URL:http://localhost:8081}
+  ingestion:
+    base-url: ${INGESTION_SERVICE_URL:http://localhost:8080}
+  qdrant:
+    host: ${QDRANT_HOST:localhost}
+    port: ${QDRANT_PORT:6334}
+    collection-name: ${QDRANT_COLLECTION:vectorflow-docs}
+  kafka:
+    ingest-topic: ${KAFKA_INGEST_TOPIC:vectorflow.document-ingest}
+
+# ── Actuator ──────────────────────────────────────────────────────────────
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+logging:
+  level:
+    com.vectorflow.mcp: DEBUG
+    org.springframework.ai.mcp: INFO
