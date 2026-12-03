@@ -16,6 +16,7 @@
         <module>ingestion-service</module>
         <module>retrieval-service</module>
         <module>vectorstore-demo</module>
+        <module>mcp-server</module>
     </modules>
 
     <properties>
@@ -24,8 +25,8 @@
         <maven.compiler.target>21</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
-        <spring-boot.version>3.3.0</spring-boot.version>
-        <spring-ai.version>1.0.0-M1</spring-ai.version>
+        <spring-boot.version>3.4.5</spring-boot.version>
+        <spring-ai.version>2.1.0-RC2</spring-ai.version>
         <kafka.version>3.7.0</kafka.version>
         <qdrant-client.version>1.9.1</qdrant-client.version>
         <micrometer.version>1.13.0</micrometer.version>
